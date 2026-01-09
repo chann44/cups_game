@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Pong Betting</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050510;
+            font-family: 'Courier New', Courier, monospace;
+        }
+
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .hud-panel {
+            padding: 20px;
+            color: #fff;
+            text-shadow: 0 0 10px #ff00de;
+            pointer-events: auto;
+        }
+
+        #controls {
+            background: linear-gradient(to top, #1a0b2e, transparent);
+            padding-bottom: 40px;
+            text-align: center;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 2rem;
+            color: #00ffff;
+            text-transform: uppercase;
+            letter-spacing: 3px;
+        }
+
+        .stat {
+            font-size: 1.2rem;
+            margin: 5px 0;
+        }
+
+        button {
+            background: #ff0055;
+            border: 2px solid #ff00de;
+            color: white;
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            cursor: pointer;
+            text-transform: uppercase;
+            font-weight: bold;
+            box-shadow: 0 0 15px #ff0055;
+            transition: 0.2s;
+        }
+
+        button:hover {
+            background: #ff4488;
+            transform: scale(1.05);
+        }
+
+        button:disabled {
+            background: #555;
+            border-color: #777;
+            box-shadow: none;
+            cursor: not-allowed;
+        }
+
+        input {
+            background: transparent;
+            border: 2px solid #00ffff;
+            color: #fff;
+            padding: 10px;
+            font-size: 1.2rem;
+            width: 100px;
+            text-align: center;
+            margin-right: 10px;
+        }
+
+        #message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 4rem;
+            font-weight: 900;
+            color: #fff;
+            text-shadow: 0 0 20px red;
+            display: none;
+            text-align: center;
+        }
+
+        .win {
+            color: #00ff00 !important;
+            text-shadow: 0 0 20px #00ff00 !important;
+        }
+
+        .loss {
+            color: #ff0000 !important;
+            text-shadow: 0 0 20px #ff0000 !important;
+        }
+
+        #guide {
+            color: #aaa;
+            font-size: 0.9rem;
+            margin-top: 10px;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+</head>
+
+<body>
+
+    <div id="ui-container">
+        <div class="hud-panel">
+            <h1>Cups Fun</h1>
+            <div class="stat">Balance: $<span id="balance">1000</span></div>
+            <div class="stat">Current Multiplier: <span id="multiplier">x2.0</span></div>
+        </div>
+
+        <div id="message">WIN!</div>
+
+        <div class="hud-panel" id="controls">
+            <div style="margin-bottom: 15px;">
+                <label>BET: $</label>
+                <input type="number" id="betAmount" value="100" min="10">
+                <button id="shuffleBtn">Shuffle & Play</button>
+            </div>
+            <div id="guide">Click and drag inside the table area to throw the ball.</div>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import * as CANNON from 'cannon-es';
+
+        // --- Game State ---
+        let state = {
+            balance: 1000,
+            bet: 100,
+            isPlaying: false,
+            ballsLeft: 0,
+            cupsHit: 0,
+            totalCups: 0,
+            multiplier: 0
+        };
+
+        const dom = {
+            balance: document.getElementById('balance'),
+            multiplier: document.getElementById('multiplier'),
+            bet: document.getElementById('betAmount'),
+            btn: document.getElementById('shuffleBtn'),
+            msg: document.getElementById('message')
+        };
+
+        // --- Three.js & Cannon Setup ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050510, 0.05);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(0, 5, 8);
+        camera.lookAt(0, 0, -2);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+
+        // Materials
+        const groundMat = new CANNON.Material();
+        const ballMat = new CANNON.Material();
+        const cupMat = new CANNON.Material();
+
+        // Contact Materials (Bounciness/Friction)
+        const ballTableContact = new CANNON.ContactMaterial(groundMat, ballMat, { friction: 0.5, restitution: 0.7 });
+        const ballCupContact = new CANNON.ContactMaterial(cupMat, ballMat, { friction: 0.2, restitution: 0.3 });
+        world.addContactMaterial(ballTableContact);
+        world.addContactMaterial(ballCupContact);
+
+        // --- Objects Arrays ---
+        let cups = []; // Stores { mesh, body }
+        let ball = null; // Stores { mesh, body }
+        let goalSensors = []; // Invisible bodies to detect wins
+
+        // --- Lighting (Neon Vibes) ---
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.5);
+        scene.add(ambientLight);
+
+        // Purple side light
+        const light1 = new THREE.PointLight(0xaa00ff, 100, 20);
+        light1.position.set(-5, 5, 0);
+        scene.add(light1);
+
+        // Cyan side light
+        const light2 = new THREE.PointLight(0x00ffff, 100, 20);
+        light2.position.set(5, 5, 0);
+        scene.add(light2);
+
+        // --- The Table ---
+        function createTable() {
+            // Visuals
+            const geometry = new THREE.BoxGeometry(4, 0.5, 10);
+            const material = new THREE.MeshStandardMaterial({
+                color: 0x110022,
+                roughness: 0.1,
+                metalness: 0.5,
+                emissive: 0x220044,
+                emissiveIntensity: 0.2
+            });
+            const tableMesh = new THREE.Mesh(geometry, material);
+            tableMesh.position.set(0, -0.25, -2);
+            tableMesh.receiveShadow = true;
+            scene.add(tableMesh);
+
+            // Neon Edges
+            const edges = new THREE.EdgesGeometry(geometry);
+            const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x00ffff }));
+            line.position.copy(tableMesh.position);
+            scene.add(line);
+
+            // Physics
+            const tableBody = new CANNON.Body({
+                type: CANNON.Body.STATIC,
+                shape: new CANNON.Box(new CANNON.Vec3(2, 0.25, 5)),
+                material: groundMat
+            });
+            tableBody.position.copy(tableMesh.position);
+            world.addBody(tableBody);
+        }
+        createTable();
+
+        // --- Game Logic Functions ---
+
+        function createCup(x, z) {
+            const height = 0.6;
+            const topRadius = 0.25;
+            const bottomRadius = 0.18;
+            const segments = 16;
+
+            // Visual Cup (Red Solo Cup)
+            const geometry = new THREE.CylinderGeometry(topRadius, bottomRadius, height, segments, 1, true); // Open ended
+            const material = new THREE.MeshStandardMaterial({
+                color: 0xff0000,
+                side: THREE.DoubleSide,
+                roughness: 0.3
+            });
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.position.set(x, height / 2, z);
+            scene.add(mesh);
+
+            // Simple Physics Approximation (4 walls to simulate a hollow cup)
+            // We do this because generic concave shapes are buggy in simple physics engines
+            const cupBody = new CANNON.Body({ mass: 0, material: cupMat });
+            const wallShape = new CANNON.Box(new CANNON.Vec3(0.02, height / 2, 0.15));
+
+            // Add walls around center
+            cupBody.addShape(wallShape, new CANNON.Vec3(0.2, 0, 0));
+            cupBody.addShape(wallShape, new CANNON.Vec3(-0.2, 0, 0));
+
+            const wallShapeZ = new CANNON.Box(new CANNON.Vec3(0.15, height / 2, 0.02));
+            cupBody.addShape(wallShapeZ, new CANNON.Vec3(0, 0, 0.2));
+            cupBody.addShape(wallShapeZ, new CANNON.Vec3(0, 0, -0.2));
+
+            cupBody.position.set(x, height / 2, z);
+            world.addBody(cupBody);
+
+            // Sensor (The Win Zone)
+            // Invisible sphere at bottom of cup
+            const sensorShape = new CANNON.Sphere(0.1);
+            const sensorBody = new CANNON.Body({ isTrigger: true });
+            sensorBody.addShape(sensorShape);
+            sensorBody.position.set(x, 0.2, z);
+
+            // Listen for collisions
+            sensorBody.addEventListener('collide', (e) => {
+                if (e.body === ball.body && state.isPlaying) {
+                    handleWin();
+                }
+            });
+
+            world.addBody(sensorBody);
+            goalSensors.push(sensorBody);
+
+            cups.push({ mesh, body: cupBody });
+        }
+
+        function clearGame() {
+            // Remove old cups
+            cups.forEach(c => {
+                scene.remove(c.mesh);
+                world.removeBody(c.body);
+            });
+            goalSensors.forEach(s => world.removeBody(s));
+            cups = [];
+            goalSensors = [];
+
+            // Remove ball if exists
+            if (ball) {
+                scene.remove(ball.mesh);
+                world.removeBody(ball.body);
+                ball = null;
+            }
+        }
+
+        function setupStage() {
+            clearGame();
+            dom.msg.style.display = 'none';
+
+            // Randomize Cups (2 to 5)
+            state.totalCups = Math.floor(Math.random() * 4) + 2;
+
+            // Calculate Multiplier based on difficulty (fewer cups = harder to hit specific one, but more cups = clutter? 
+            // Let's make multiplier higher for FEWER cups as they are harder to hit casually, 
+            // or we can say more cups = higher risk/reward. 
+            // Let's go simple: 2 cups = 5x, 3 cups = 3x, 4 cups = 2x, 5 cups = 1.5x
+
+            const multipliers = { 2: 5, 3: 4, 4: 3, 5: 2 };
+            state.multiplier = multipliers[state.totalCups];
+            dom.multiplier.innerText = "x" + state.multiplier;
+
+            // Arrange Cups in a triangle/diamond at the end of the table
+            const startZ = -4;
+            const offsetX = 0.3; // spacing
+
+            // Simple logic to place cups somewhat nicely
+            let placed = 0;
+            let row = 0;
+            while (placed < state.totalCups) {
+                for (let i = 0; i <= row; i++) {
+                    if (placed >= state.totalCups) break;
+
+                    // Calculate x pos to center the row
+                    const x = (i * (offsetX * 2)) - (row * offsetX);
+                    const z = startZ - (row * offsetX * 1.8);
+
+                    createCup(x, z);
+                    placed++;
+                }
+                row++;
+            }
+
+            state.isPlaying = true;
+            state.ballsLeft = 1; // You get 1 shot per bet
+        }
+
+        function spawnBall() {
+            if (ball) {
+                scene.remove(ball.mesh);
+                world.removeBody(ball.body);
+            }
+
+            const radius = 0.04; // Ping pong ball size
+            const geometry = new THREE.SphereGeometry(radius, 32, 32);
+            const material = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x444444 });
+            const mesh = new THREE.Mesh(geometry, material);
+            scene.add(mesh);
+
+            const body = new CANNON.Body({
+                mass: 0.05, // light ball
+                shape: new CANNON.Sphere(radius),
+                material: ballMat
+            });
+
+            // Start position (floating near camera)
+            body.position.set(0, 3, 4);
+            body.velocity.set(0, 0, 0);
+            body.angularVelocity.set(0, 0, 0);
+
+            world.addBody(body);
+            ball = { mesh, body };
+        }
+
+        // --- User Interaction (Throwing) ---
+        let isDragging = false;
+        let startX, startY;
+
+        window.addEventListener('mousedown', (e) => {
+            if (!state.isPlaying || !dom.btn.disabled) return;
+            isDragging = true;
+            startX = e.clientX;
+            startY = e.clientY;
+
+            // Create ball visually in hand
+            spawnBall();
+            // Hold ball still
+            ball.body.type = CANNON.Body.KINEMATIC;
+        });
+
+        window.addEventListener('mouseup', (e) => {
+            if (!isDragging) return;
+            isDragging = false;
+
+            // Calculate Throw Vector
+            const endX = e.clientX;
+            const endY = e.clientY;
+
+            const deltaX = startX - endX; // Drag down/left to throw up/right? 
+            // Let's make it intuitive: Drag BACK (down) to build power forward
+
+            const dragY = endY - startY; // Positive if dragged down
+
+            if (dragY > 0) {
+                // Release ball
+                ball.body.type = CANNON.Body.DYNAMIC;
+
+                // Force calculation
+                // Forward force based on drag distance
+                const power = Math.min(dragY * 0.03, 12);
+                const sideDir = (endX - startX) * 0.01;
+
+                // Apply Impulse
+                // x=side, y=up arc, z=forward (negative)
+                ball.body.velocity.set(-sideDir * 5, 2 + (power / 2), -power);
+
+                // Spin
+                ball.body.angularVelocity.set(5, 0, 0);
+
+                // Check for "Miss" after 3 seconds
+                setTimeout(() => {
+                    if (state.isPlaying) handleLoss();
+                }, 4000);
+            }
+        });
+
+        // --- Game Flow Control ---
+
+        function handleWin() {
+            state.isPlaying = false;
+            const winAmount = state.bet * state.multiplier;
+            state.balance += winAmount;
+
+            updateUI();
+
+            dom.msg.innerText = `SCORE! +$${winAmount}`;
+            dom.msg.className = 'win';
+            dom.msg.style.display = 'block';
+
+            dom.btn.disabled = false;
+            dom.btn.innerText = "Play Again";
+        }
+
+        function handleLoss() {
+            if (!state.isPlaying) return; // Already won or handled
+            state.isPlaying = false;
+
+            dom.msg.innerText = "MISS!";
+            dom.msg.className = 'loss';
+            dom.msg.style.display = 'block';
+
+            dom.btn.disabled = false;
+            dom.btn.innerText = "Try Again";
+        }
+
+        dom.btn.addEventListener('click', () => {
+            const betVal = parseInt(dom.bet.value);
+            if (betVal > state.balance) {
+                alert("Not enough funds!");
+                return;
+            }
+
+            state.bet = betVal;
+            state.balance -= state.bet;
+            updateUI();
+
+            dom.btn.disabled = true;
+            dom.btn.innerText = "Throw the Ball...";
+
+            setupStage();
+        });
+
+        function updateUI() {
+            dom.balance.innerText = state.balance;
+        }
+
+        // --- Animation Loop ---
+        const timeStep = 1 / 60;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            world.step(timeStep);
+
+            // Sync Visuals with Physics
+            if (ball) {
+                ball.mesh.position.copy(ball.body.position);
+                ball.mesh.quaternion.copy(ball.body.quaternion);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+
+</html>
